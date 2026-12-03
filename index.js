@@ -1,0 +1,385 @@
+// Máy chủ thi online trên mạng — App Ngân hàng Hóa học (server/index.js).
+// Node http thuần, không framework. Dữ liệu thi nằm trong Postgres
+// (DATABASE_URL — Neon / Supabase free tier); không có DATABASE_URL thì chạy
+// bằng bộ nhớ (chỉ để thử local, tắt máy là mất dữ liệu).
+//
+// Host công khai của máy chủ (để in link ca thi): local thì http, trên
+// Render thì https qua header x-forwarded-proto.
+function publicHost(req) {
+  const host = req.headers.host || 'localhost';
+  const proto = /localhost|127\.0\.0\.1/.test(host) ? 'http' : (req.headers['x-forwarded-proto'] || 'https');
+  return `${proto}://${host}`;
+}
+// Thầy: phát hành ca qua POST /api/admin/publish (kèm mã thầy), xem/xuất bài
+// nộp + chấm tay tự luận ở /admin.
+//
+// GIỚI HẠN (đọc kỹ — giống bản local, xem DEPLOY-FREE-TIER.md):
+//  - Định danh học sinh bằng họ tên + SBD tự khai, KHÔNG phải tài khoản thật.
+//  - Không chống gian lận (không khóa tab, không giám sát màn hình).
+//  - Mật khẩu ca thi chỉ là mật khẩu vào ca, không mã hóa đầu cuối.
+//  - Gói miễn phí Render ngủ sau 15 phút không có lượt truy cập — mở link ca
+//    thi trước giờ thi 1–2 phút để máy chủ tỉnh lại.
+// Biến môi trường: DATABASE_URL (bắt buộc để thi thật), TEACHER_SECRET (bắt
+// buộc — mã thầy để phát hành/xem bài nộp), PORT (Render tự cấp, mặc định 3000).
+'use strict';
+
+const http = require('http');
+const crypto = require('crypto');
+const { gradeSubmission, diemCuoiCung } = require('./grade');
+const { analyzeSubmissions, exportSubmissionsCsv } = require('./analysis');
+const { createStore, sessionStatus, timeGate, publicSession, sha256 } = require('./store');
+const views = require('./views');
+
+const PORT = Number(process.env.PORT || 3000);
+const TEACHER_SECRET = process.env.TEACHER_SECRET || '';
+const DATABASE_URL = process.env.DATABASE_URL || '';
+
+const store = createStore(DATABASE_URL || null);
+
+// ---- Giới hạn lượt gọi chống spam: tối đa 30 lượt/phút/IP trên các API ca thi.
+const rateMap = new Map(); // ip -> [timestamp...]
+function rateLimited(ip) {
+  const now = Date.now();
+  const list = (rateMap.get(ip) || []).filter((t) => now - t < 60 * 1000);
+  list.push(now);
+  rateMap.set(ip, list);
+  return list.length > 30;
+}
+
+// ---- Tiện ích HTTP ----
+function send(res, code, body, type = 'text/html; charset=utf-8') {
+  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+function sendJson(res, code, obj) {
+  send(res, code, JSON.stringify(obj), 'application/json; charset=utf-8');
+}
+
+function readBody(req, maxBytes = 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (c) => {
+      body += c;
+      if (body.length > maxBytes) { req.destroy(); reject(new Error('Dữ liệu gửi lên quá lớn (tối đa 2 MB).')); }
+    });
+    req.on('end', () => resolve(body));
+    req.on('error', reject);
+  });
+}
+
+async function readJsonBody(req) {
+  const raw = await readBody(req);
+  if (!raw.trim()) return {};
+  const ct = String(req.headers['content-type'] || '');
+  if (ct.includes('application/x-www-form-urlencoded')) {
+    const qs = require('querystring');
+    const parsed = qs.parse(raw);
+    // Chấm tay theo từng câu qua form: diem dạng JSON chuỗi -> parse lại.
+    if (typeof parsed.diem === 'string' && parsed.diem.trim().startsWith('{')) {
+      try { parsed.diem = JSON.parse(parsed.diem); } catch (_) { /* giữ nguyên chuỗi */ }
+    }
+    if (typeof parsed.diem === 'string' && parsed.diem.trim() !== '' && !isNaN(Number(parsed.diem))) {
+      parsed.diem = Number(parsed.diem);
+    }
+    return parsed;
+  }
+  return JSON.parse(raw);
+}
+
+function isFormPost(req) {
+  return String(req.headers['content-type'] || '').includes('application/x-www-form-urlencoded');
+}
+
+// Sau khi thầy bấm nút trên trang quản trị (form POST): quay lại trang quản trị.
+function redirectAdmin(res, secret, caId) {
+  const loc = `/admin?secret=${encodeURIComponent(secret || '')}${caId ? `&ca=${encodeURIComponent(caId)}` : ''}`;
+  res.writeHead(302, { Location: loc });
+  res.end();
+}
+
+// So sánh mã thầy an toàn theo thời gian (tránh rò rỉ qua thời gian phản hồi).
+function teacherOk(secret) {
+  if (!TEACHER_SECRET) return false;
+  const a = crypto.createHash('sha256').update(String(secret || ''), 'utf8').digest();
+  const b = crypto.createHash('sha256').update(TEACHER_SECRET, 'utf8').digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function adminSecret(req, url) {
+  return req.headers['x-teacher-secret'] || url.searchParams.get('secret') || '';
+}
+
+// Kiểm tra mật khẩu ca thi (lưu dạng sha256 trong DB).
+function sessionPasswordOk(session, password) {
+  if (!session.passwordHash) return true;
+  return sha256(password || '') === session.passwordHash;
+}
+
+// Học sinh đã nộp bài trong ca này chưa (để áp chính sách 'first': nộp 1 lần).
+async function hasSubmitted(sessionId, hoTen, sbd) {
+  const all = await store.listSubmissions(sessionId);
+  return all.some((s) => s.hoTen === String(hoTen).trim() && (s.sbd || '') === String(sbd || '').trim());
+}
+
+function validateExams(exams) {
+  if (!Array.isArray(exams) || exams.length === 0) throw new Error('Cần ít nhất 1 mã đề để phát hành ca thi.');
+  for (const e of exams) {
+    if (!e.maDe || !Array.isArray(e.cauHoi) || e.cauHoi.length === 0) {
+      throw new Error(`Mã đề ${e.maDe || '(thiếu mã)'} không có câu hỏi.`);
+    }
+    for (const q of e.cauHoi) {
+      if (!q.id || !q.loai || q.noiDung == null) throw new Error(`Mã đề ${e.maDe}: có câu thiếu id/loại/đề bài.`);
+    }
+  }
+}
+
+async function handle(req, res) {
+  const url = new URL(req.url, 'http://cloud');
+  const ip = req.headers['x-forwarded-for'] ? String(req.headers['x-forwarded-for']).split(',')[0].trim() : (req.socket.remoteAddress || 'unknown');
+
+  // Trang chủ + kiểm tra sống.
+  if (req.method === 'GET' && url.pathname === '/') {
+    return send(res, 200, views.landingPage(publicHost(req)));
+  }
+  if (req.method === 'GET' && url.pathname === '/health') {
+    return sendJson(res, 200, { ok: true, store: store.kind, time: new Date().toISOString() });
+  }
+
+  // ---- Học sinh: trang vào ca thi ----
+  const thiMatch = url.pathname.match(/^\/thi\/([A-Za-z0-9-]+)$/);
+  if (req.method === 'GET' && thiMatch) {
+    const session = await store.getSession(thiMatch[1]);
+    if (!session) return send(res, 404, views.page('Không tìm thấy ca thi', '<p>Mã ca thi không đúng — thầy kiểm tra lại link ca thi.</p>'));
+    const gate = timeGate(session);
+    if (gate) return send(res, 403, views.page('Ca thi chưa mở / đã đóng', `<p>${views.esc(gate.message)}</p>`));
+    return send(res, 200, views.examEntryPage(publicSession(session), ''));
+  }
+
+  // ---- Học sinh: vào ca (bốc mã đề) ----
+  const vaoMatch = url.pathname.match(/^\/api\/ca\/([A-Za-z0-9-]+)\/vao$/);
+  if (req.method === 'POST' && vaoMatch) {
+    if (rateLimited(ip)) return sendJson(res, 429, { ok: false, error: 'Gửi quá nhiều lượt — đợi 1 phút rồi thử lại.' });
+    try {
+      const data = await readJsonBody(req);
+      const session = await store.getSession(vaoMatch[1]);
+      if (!session) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy ca thi.' });
+      const gate = timeGate(session);
+      if (gate) return sendJson(res, 403, { ok: false, error: gate.message });
+      if (!sessionPasswordOk(session, data.password)) return sendJson(res, 403, { ok: false, error: 'Mật khẩu ca thi không đúng.' });
+      const hoTen = String(data.hoTen || '').trim();
+      if (!hoTen) return sendJson(res, 400, { ok: false, error: 'Chưa nhập họ tên.' });
+      const sbd = String(data.sbd || '').trim();
+      // Chính sách 'first': đã nộp rồi thì không vào làm lại.
+      if (session.attemptPolicy === 'first' && await hasSubmitted(session.id, hoTen, sbd)) {
+        return sendJson(res, 403, { ok: false, error: 'Em đã nộp bài rồi — ca thi này chỉ làm 1 lần.' });
+      }
+      const maDe = await store.assignCode(session.id, hoTen, sbd);
+      const exam = (session.exams || []).find((e) => String(e.maDe) === String(maDe));
+      if (!exam) return sendJson(res, 500, { ok: false, error: 'Ca thi chưa có mã đề.' });
+      return sendJson(res, 200, { ok: true, maDe: String(maDe), exam: views.publicExam(exam) });
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: 'Không đọc được dữ liệu gửi lên: ' + e.message });
+    }
+  }
+
+  // ---- Học sinh: nộp bài ----
+  const nopMatch = url.pathname.match(/^\/api\/ca\/([A-Za-z0-9-]+)\/nop$/);
+  if (req.method === 'POST' && nopMatch) {
+    if (rateLimited(ip)) return sendJson(res, 429, { ok: false, error: 'Gửi quá nhiều lượt — đợi 1 phút rồi thử lại.' });
+    try {
+      const data = await readJsonBody(req);
+      const session = await store.getSession(nopMatch[1]);
+      if (!session) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy ca thi.' });
+      const gate = timeGate(session);
+      if (gate) return sendJson(res, 403, { ok: false, error: gate.message });
+      if (!sessionPasswordOk(session, data.password)) return sendJson(res, 403, { ok: false, error: 'Mật khẩu ca thi không đúng.' });
+      const hoTen = String(data.hoTen || '').trim();
+      if (!hoTen) return sendJson(res, 400, { ok: false, error: 'Chưa nhập họ tên.' });
+      const sbd = String(data.sbd || '').trim();
+      const exam = (session.exams || []).find((e) => String(e.maDe) === String(data.maDe));
+      if (!exam) return sendJson(res, 400, { ok: false, error: 'Mã đề không đúng.' });
+      // Bài nộp phải đúng mã đề đã bốc cho học sinh này (chống nộp hộ mã khác).
+      const assigned = await store.assignCode(session.id, hoTen, sbd);
+      if (String(assigned) !== String(data.maDe)) {
+        return sendJson(res, 403, { ok: false, error: 'Mã đề không khớp với mã đã bốc cho em — vào lại link ca thi để làm bài.' });
+      }
+      if (session.attemptPolicy === 'first' && await hasSubmitted(session.id, hoTen, sbd)) {
+        return sendJson(res, 403, { ok: false, error: 'Em đã nộp bài rồi — ca thi này chỉ làm 1 lần.' });
+      }
+      const ketQua = gradeSubmission(exam, data.traLoi || {});
+      const sub = await store.saveSubmission({
+        sessionId: session.id, hoTen, sbd, maDe: String(data.maDe),
+        traLoi: data.traLoi || {}, ketQua, diemTuLuan: null, diemTuLuanChiTiet: null,
+      });
+      const ketQuaUrl = `/api/ca/${session.id}/ket-qua?id=${encodeURIComponent(sub.id)}&sbd=${encodeURIComponent(sbd)}`;
+      if (session.hienDapAn === 'sau-dong') {
+        return sendJson(res, 200, {
+          ok: true, id: sub.id, hienDiem: false, ketQuaUrl,
+          message: 'Đã nộp bài. Điểm sẽ hiện sau khi ca thi đóng — mở lại link này sau khi thầy đóng ca để xem điểm.',
+        });
+      }
+      return sendJson(res, 200, {
+        ok: true, id: sub.id, hienDiem: true, ketQuaUrl,
+        diemTuDong: ketQua.diemTuDong, diemCuoiCung: ketQua.diemCuoiCung,
+        choChamTay: ketQua.soCauChoChamTay, chiTiet: ketQua.chiTiet,
+        message: ketQua.soCauChoChamTay
+          ? `Đã nộp bài. Điểm tự động (chưa gồm tự luận): ${ketQua.diemTuDong}/10. Còn ${ketQua.soCauChoChamTay} câu tự luận chờ thầy chấm tay.`
+          : `Đã nộp bài. Điểm của em: ${ketQua.diemTuDong}/10.`,
+      });
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: 'Bài nộp không đọc được: ' + e.message });
+    }
+  }
+
+  // ---- Học sinh: xem điểm ----
+  const kqMatch = url.pathname.match(/^\/api\/ca\/([A-Za-z0-9-]+)\/ket-qua$/);
+  if (req.method === 'GET' && kqMatch) {
+    const session = await store.getSession(kqMatch[1]);
+    if (!session) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy ca thi.' });
+    const sub = await store.getSubmission(url.searchParams.get('id') || '');
+    if (!sub || sub.sessionId !== session.id) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy bài nộp.' });
+    const reveal = session.hienDapAn === 'ngay' || sessionStatus(session) !== 'open';
+    if (!reveal) return sendJson(res, 200, { ok: false, hienDiem: false, error: 'Chưa tới lúc hiện đáp án — điểm sẽ hiện sau khi ca thi đóng.' });
+    return sendJson(res, 200, {
+      ok: true, hienDiem: true, hoTen: sub.hoTen, sbd: sub.sbd, maDe: sub.maDe,
+      diemTuDong: sub.ketQua.diemTuDong, diemTuLuan: sub.diemTuLuan,
+      diemCuoiCung: diemCuoiCung(sub), choChamTay: sub.ketQua.soCauChoChamTay,
+      chiTiet: sub.ketQua.chiTiet,
+    });
+  }
+
+  // ---- Thầy: trang quản trị ----
+  if (req.method === 'GET' && url.pathname === '/admin') {
+    if (!teacherOk(adminSecret(req, url))) return send(res, 401, views.page('Cần mã thầy', '<p>Mở trang quản trị bằng link có mã thầy, vd <code>/admin?secret=...</code> — mã thầy là TEACHER_SECRET đã đặt trên máy chủ.</p>'));
+    const sessions = await store.listSessions();
+    const caId = url.searchParams.get('ca') || '';
+    let detail = null;
+    if (caId) {
+      const session = await store.getSession(caId);
+      if (session) {
+        detail = {
+          session: publicSession(session),
+          submissions: await store.listSubmissions(caId),
+        };
+      }
+    }
+    // Thay SECRET bằng mã thầy thật trong các link/form của trang.
+    const html = views.adminPage(sessions, detail).replaceAll('SECRET', encodeURIComponent(adminSecret(req, url)));
+    return send(res, 200, html);
+  }
+
+  // ---- Thầy: phát hành ca thi ----
+  if (req.method === 'POST' && url.pathname === '/api/admin/publish') {
+    if (!teacherOk(adminSecret(req, url))) return sendJson(res, 401, { ok: false, error: 'Mã thầy không đúng.' });
+    try {
+      const data = await readJsonBody(req);
+      validateExams(data.exams);
+      const session = await store.createSession({
+        tenCa: String(data.tenCa || 'Ca thi online'),
+        password: data.password ? String(data.password) : '',
+        moLuc: data.moLuc || null, dongLuc: data.dongLuc || null,
+        hienDapAn: data.hienDapAn || 'ngay',
+        attemptPolicy: data.attemptPolicy || 'first',
+        exams: data.exams,
+      });
+      const host = publicHost(req);
+      return sendJson(res, 200, {
+        ok: true, sessionId: session.id, maCa: session.id,
+        url: `${host}/thi/${session.id}`,
+        maDe: (session.exams || []).map((e) => String(e.maDe)),
+      });
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  // ---- Thầy: danh sách ca / bài nộp / phân tích ----
+  if (req.method === 'GET' && url.pathname === '/api/admin/sessions') {
+    if (!teacherOk(adminSecret(req, url))) return sendJson(res, 401, { ok: false, error: 'Mã thầy không đúng.' });
+    return sendJson(res, 200, { ok: true, sessions: await store.listSessions() });
+  }
+  const adminSubsMatch = url.pathname.match(/^\/api\/admin\/sessions\/([A-Za-z0-9-]+)\/submissions$/);
+  if (req.method === 'GET' && adminSubsMatch) {
+    if (!teacherOk(adminSecret(req, url))) return sendJson(res, 401, { ok: false, error: 'Mã thầy không đúng.' });
+    const session = await store.getSession(adminSubsMatch[1]);
+    if (!session) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy ca thi.' });
+    return sendJson(res, 200, { ok: true, submissions: await store.listSubmissions(session.id) });
+  }
+  if (req.method === 'GET' && url.pathname === '/api/admin/phan-tich') {
+    if (!teacherOk(adminSecret(req, url))) return sendJson(res, 401, { ok: false, error: 'Mã thầy không đúng.' });
+    const session = await store.getSession(url.searchParams.get('ca') || '');
+    if (!session) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy ca thi.' });
+    const policy = url.searchParams.get('attemptPolicy') || session.attemptPolicy || 'first';
+    const analysis = analyzeSubmissions(await store.listSubmissions(session.id), session.exams, policy);
+    return sendJson(res, 200, { ok: true, analysis });
+  }
+  if (req.method === 'GET' && url.pathname === '/api/admin/xuat-csv') {
+    if (!teacherOk(adminSecret(req, url))) return sendJson(res, 401, { ok: false, error: 'Mã thầy không đúng.' });
+    const session = await store.getSession(url.searchParams.get('ca') || '');
+    if (!session) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy ca thi.' });
+    const csv = exportSubmissionsCsv(await store.listSubmissions(session.id));
+    res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="bai-nop-${session.id}.csv"` });
+    return res.end(csv);
+  }
+
+  // ---- Thầy: chấm tay tự luận ----
+  if (req.method === 'POST' && url.pathname === '/api/admin/cham-tay') {
+    try {
+      const data = await readJsonBody(req);
+      const secret = data.secret || adminSecret(req, url);
+      if (!teacherOk(secret)) return sendJson(res, 401, { ok: false, error: 'Mã thầy không đúng.' });
+      const result = await store.setEssayScore(data.submissionId, data.diem);
+      if (isFormPost(req)) {
+        const sub = await store.getSubmission(data.submissionId);
+        return redirectAdmin(res, secret, sub ? sub.sessionId : '');
+      }
+      return sendJson(res, 200, { ok: true, ...result });
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  // ---- Thầy: đóng ca ----
+  if (req.method === 'POST' && url.pathname === '/api/admin/dong-ca') {
+    try {
+      const data = await readJsonBody(req);
+      const secret = data.secret || adminSecret(req, url);
+      if (!teacherOk(secret)) return sendJson(res, 401, { ok: false, error: 'Mã thầy không đúng.' });
+      const session = await store.closeSession(data.ca || data.sessionId);
+      if (isFormPost(req)) return redirectAdmin(res, secret, session.id);
+      return sendJson(res, 200, { ok: true, session });
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
+  return send(res, 404, views.page('Không tìm thấy', '<p>Đường dẫn không đúng.</p>'));
+}
+
+async function startServer(port) {
+  await store.init();
+  const server = http.createServer((req, res) => {
+    handle(req, res).catch((e) => {
+      console.error('[server]', e);
+      try { sendJson(res, 500, { ok: false, error: 'Lỗi máy chủ, thử lại sau.' }); } catch (_) { /* đã gửi rồi */ }
+    });
+  });
+  await new Promise((resolve) => server.listen(port, '0.0.0.0', resolve));
+  return server;
+}
+
+async function main() {
+  if (!TEACHER_SECRET) {
+    console.error('[CẢNH BÁO] Chưa đặt TEACHER_SECRET — mọi API quản trị sẽ từ chối. Đặt biến môi trường TEACHER_SECRET rồi chạy lại.');
+  }
+  if (!DATABASE_URL) {
+    console.error('[CẢNH BÁO] Chưa đặt DATABASE_URL — máy chủ chạy bằng bộ nhớ, tắt máy là mất dữ liệu. Chỉ dùng để thử local.');
+  }
+  const server = await startServer(PORT);
+  console.log(`[server] Thi online trên mạng đang chạy ở cổng ${PORT} (store: ${store.kind}).`);
+  return server;
+}
+
+if (require.main === module) main();
+
+module.exports = { handle, store, startServer, sessionStatus, timeGate };

@@ -1,0 +1,23 @@
+# Blueprint Render — máy chủ thi online (GÓI MIỄN PHÍ).
+# Cách dùng: file này nằm ở THƯ MỤC GỐC của repo Git chứa code máy chủ
+# (thư mục server/). Push repo lên GitHub, rồi vào Render Dashboard →
+# New → Blueprint → chọn repo. Render sẽ tự tạo web service theo mô tả dưới đây.
+# Lưu ý: DATABASE_URL phải trỏ tới Postgres BÊN NGOÀI (Neon free tier) — KHÔNG
+# dùng Postgres miễn phí của Render vì nó tự xóa sau 30 ngày (xem DEPLOY-FREE-TIER.md).
+# Sau khi tạo xong, vào Render Dashboard → service → Environment để dán
+# DATABASE_URL (connection string của Neon) và TEACHER_SECRET (mã thầy tự đặt).
+services:
+  - type: web
+    name: nhh-thi-online
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: node index.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: TEACHER_SECRET
+        sync: false
