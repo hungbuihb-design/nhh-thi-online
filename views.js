@@ -139,11 +139,11 @@ function adminPage(sessions, detail) {
     const subRows = subs.map((x) =>
       `<tr><td>${esc(x.hoTen)}</td><td>${esc(x.sbd)}</td><td>${esc(x.maDe)}</td><td>${esc(x.thoiGianNop)}</td><td>${x.ketQua ? x.ketQua.diemTuDong : ''}</td><td>${x.diemTuLuan == null ? '' : x.diemTuLuan}</td><td>${esc(x.id)}</td></tr>`).join('');
     inner += `<h2>Ca ${esc(s.id)} — ${esc(s.tenCa)}</h2>
-      <p>Trạng thái: <b>${esc(s.trangThai || '')}</b> · Chính sách lần làm: ${esc(s.attemptPolicy || 'first')} · Hiện đáp án: ${esc(s.hienDapAn || 'ngay')}</p>
+      <p>Trạng thái: <b>${({ closed: 'Đã đóng', open: 'Đang mở', 'not-yet': 'Chưa mở', ended: 'Đã hết giờ' })[s.trangThai] || esc(s.trangThai || '')}</b> · Chính sách lần làm: ${esc(s.attemptPolicy || 'first')} · Hiện đáp án: ${esc(s.hienDapAn || 'ngay')}</p>
       <p><a href="/api/admin/xuat-csv?secret=SECRET_URL&ca=${esc(s.id)}">Tải CSV bài nộp</a> · <a href="/api/admin/phan-tich?secret=SECRET_URL&ca=${esc(s.id)}">Xem phân tích (JSON)</a></p>
-      <form method="POST" action="/api/admin/dong-ca" style="display:inline">
+      ${s.trangThai === 'closed' || s.trangThai === 'ended' ? '<p><b>Ca đã đóng.</b> Học sinh không vào làm hay nộp bài được nữa.</p>' : `<form method="POST" action="/api/admin/dong-ca" style="display:inline">
         <input type="hidden" name="secret" value="SECRET_RAW"><input type="hidden" name="ca" value="${esc(s.id)}">
-        <button type="submit">Đóng ca</button></form>
+        <button type="submit">Đóng ca</button></form>`}
       <h3>Bài nộp (${subs.length})</h3>
       <table><tr><th>Họ tên</th><th>SBD</th><th>Mã đề</th><th>Thời gian nộp</th><th>Điểm tự động</th><th>Điểm tự luận</th><th>ID bài</th></tr>${subRows || '<tr><td colspan="7">Chưa có bài nộp.</td></tr>'}</table>
       <h3>Chấm tay tự luận</h3>
