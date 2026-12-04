@@ -114,7 +114,25 @@ function adminPage(sessions, detail) {
     `<tr><td><a href="/admin?secret=SECRET&ca=${esc(s.id)}">${esc(s.id)}</a></td><td>${esc(s.tenCa)}</td><td>${esc(s.trangThai || '')}</td><td>${(s.maDe || []).join(', ')}</td><td>${esc(s.createdAt || '')}</td></tr>`).join('');
   let inner = `<h2>Danh sách ca thi</h2>
     <table><tr><th>Mã ca</th><th>Tên ca</th><th>Trạng thái</th><th>Mã đề</th><th>Tạo lúc</th></tr>${rows || '<tr><td colspan="5">Chưa có ca thi nào.</td></tr>'}</table>
-    <p>Phát hành ca mới: từ App Ngân hàng Hóa học (tab Thi online → “Phát hành lên mạng”) hoặc script <code>server/tools/publish.js</code>.</p>`;
+    <p>Phát hành ca mới: từ App Ngân hàng Hóa học (tab Thi online → “Phát hành lên mạng”) hoặc script <code>server/tools/publish.js</code>.</p>
+    <h2>Phát hành ca thi thử mẫu</h2>
+    <p>Ca thi thử “Thi thử — Hóa 10 Bài 15 (2 mã)”: 2 mã đề × 3 câu, 15 phút, không mật khẩu ca. Bấm nút dưới đây để phát hành ngay, link ca thi sẽ hiện ra để thầy gửi cho học sinh.</p>
+    <button id="btnPublishSample" type="button">Phát hành ca thi thử mẫu</button>
+    <p id="publishMsg"></p>
+    <script>
+    const SAMPLE_EXAM = {"attemptPolicy":"first","dongLuc":null,"exams":[{"cauHoi":[{"dapAn":"B","id":"THI-1001-01","loai":"multiple_choice","luaChon":{"A":"+4","B":"+6","C":"-2","D":"0"},"noiDung":"Số oxi hóa của sulfur (S) trong H2SO4 là bao nhiêu?"},{"dapAn":"a) Đúng; b) Đúng; c) Sai; d) Đúng","id":"THI-1001-02","loai":"true_false","noiDung":"Xét phản ứng Zn + CuSO4 → ZnSO4 + Cu. (a) Zn là chất khử. (b) Cu2+ là chất oxi hóa. (c) Zn bị khử thành Zn2+. (d) Số oxi hóa của Cu giảm từ +2 xuống 0."},{"dapAn":"3","id":"THI-1001-03","loai":"short_answer","noiDung":"Cân bằng phương trình: Fe2O3 + ?CO → 2Fe + 3CO2. Hệ số của CO là bao nhiêu? (Điền số)"}],"maDe":"1001","tenDe":"Thi thử Hóa 10 — Bài 15 (mã 1001)","thoiGianPhut":15},{"cauHoi":[{"dapAn":"C","id":"THI-1002-01","loai":"multiple_choice","luaChon":{"A":"+4","B":"+5","C":"+7","D":"+2"},"noiDung":"Số oxi hóa của Mn trong KMnO4 là bao nhiêu?"},{"dapAn":"A","id":"THI-1002-02","loai":"multiple_choice","luaChon":{"A":"Zn","B":"CuSO4","C":"Cu","D":"ZnSO4"},"noiDung":"Trong phản ứng Zn + CuSO4 → ZnSO4 + Cu, chất khử là chất nào?"},{"dapAn":"6,4","id":"THI-1002-03","loai":"short_answer","noiDung":"Cho 6,5 gam Zn phản ứng hoàn toàn với dung dịch CuSO4 dư. Khối lượng Cu thu được là bao nhiêu gam? (Điền số, vd 6,4)"}],"maDe":"1002","tenDe":"Thi thử Hóa 10 — Bài 15 (mã 1002)","thoiGianPhut":15}],"hienDapAn":"ngay","moLuc":null,"password":"","tenCa":"Thi thử — Hóa 10 Bài 15 (2 mã)"};
+    document.getElementById("btnPublishSample").addEventListener("click", async () => {
+      const secret = new URLSearchParams(location.search).get("secret") || "";
+      const msg = document.getElementById("publishMsg");
+      msg.textContent = "Đang phát hành...";
+      try {
+        const r = await fetch("/api/admin/publish", { method: "POST", headers: { "Content-Type": "application/json", "X-Teacher-Secret": secret }, body: JSON.stringify(SAMPLE_EXAM) });
+        const j = await r.json();
+        if (!j.ok) { msg.textContent = "Lỗi: " + (j.error || r.status); return; }
+        msg.innerHTML = "Đã phát hành! Mã ca: <b>" + j.maCa + "</b> — Link ca thi (gửi cho học sinh): <a href="" + j.url + "">" + j.url + "</a> — Mã đề: " + (j.maDe || []).join(", ");
+      } catch (e) { msg.textContent = "Lỗi: " + e.message; }
+    });
+    </script>`;
   if (detail) {
     const s = detail.session;
     const subs = detail.submissions || [];
