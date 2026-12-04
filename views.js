@@ -129,7 +129,7 @@ function adminPage(sessions, detail) {
         const r = await fetch("/api/admin/publish", { method: "POST", headers: { "Content-Type": "application/json", "X-Teacher-Secret": secret }, body: JSON.stringify(SAMPLE_EXAM) });
         const j = await r.json();
         if (!j.ok) { msg.textContent = "Lỗi: " + (j.error || r.status); return; }
-        msg.innerHTML = "Đã phát hành! Mã ca: <b>" + j.maCa + "</b> — Link ca thi (gửi cho học sinh): <a href="" + j.url + "">" + j.url + "</a> — Mã đề: " + (j.maDe || []).join(", ");
+        msg.innerHTML = 'Đã phát hành! Mã ca: <b>' + j.maCa + '</b> — Link ca thi (gửi cho học sinh): <a href="' + j.url + '">' + j.url + '</a> — Mã đề: ' + (j.maDe || []).join(', ');
       } catch (e) { msg.textContent = "Lỗi: " + e.message; }
     });
     </script>`;
