@@ -263,8 +263,12 @@ async function handle(req, res) {
         };
       }
     }
-    // Thay SECRET bằng mã thầy thật trong các link/form của trang.
-    const html = views.adminPage(sessions, detail).replaceAll('SECRET', encodeURIComponent(adminSecret(req, url)));
+    // Link (trong URL) dùng mã đã mã hóa URL; ô ẩn trong form dùng mã gốc (thoát HTML) —
+    // tránh mã hóa 2 lần khiến form gửi mã sai và bị từ chối 'Mã thầy không đúng'.
+    const secret = adminSecret(req, url);
+    const html = views.adminPage(sessions, detail)
+      .replaceAll('SECRET_URL', encodeURIComponent(secret))
+      .replaceAll('SECRET_RAW', views.esc(secret));
     return send(res, 200, html);
   }
 
