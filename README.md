@@ -42,6 +42,7 @@ Học sinh:
 Thầy (header `X-Teacher-Secret: ...` hoặc `?secret=...`):
 - `POST /api/admin/publish` — phát hành ca thi mới.
 - `GET /admin?secret=...` — trang quản trị (danh sách ca, bài nộp, chấm tay, đóng ca).
+- `GET /admin/cap-ma?secret=...` — trang Cấp mã bản quyền: nhập mã máy khách → sinh mã `NHH-…` để gửi lại cho khách. Cần biến môi trường `LICENSE_SECRET` (khóa thật trong file `LICENSE-SECRET-THAY.txt` ở `app-windows/`); chưa đặt thì trang báo rõ bằng tiếng Việt.
 - `GET /api/admin/sessions` · `GET /api/admin/sessions/:id/submissions`
 - `GET /api/admin/phan-tich?ca=...&attemptPolicy=...` — phân tích theo câu/chủ đề/học sinh.
 - `GET /api/admin/xuat-csv?ca=...` — tải CSV bài nộp (mở bằng Excel).

@@ -1,1 +1,20 @@
-{"dependencies":{"pg":"^8.13.0"},"description":"Máy chủ thi online trên mạng cho App Ngân hàng Hóa học — học sinh ở nhà làm bài được. Node http thuần, dữ liệu lưu Postgres (Neon free tier).","devDependencies":{"pg-mem":"^2.9.1"},"engines":{"node":">=18"},"main":"index.js","name":"nhh-cloud-exam-server","private":true,"scripts":{"start":"node index.js","test":"node test-server.js"},"version":"1.0.0"}
+{
+  "dependencies": {
+    "pg": "^8.13.0"
+  },
+  "description": "Máy chủ thi online trên mạng cho App Ngân hàng Hóa học — học sinh ở nhà làm bài được. Node http thuần, dữ liệu lưu Postgres (Neon free tier).",
+  "devDependencies": {
+    "pg-mem": "^2.9.1"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "index.js",
+  "name": "nhh-cloud-exam-server",
+  "private": true,
+  "scripts": {
+    "start": "node index.js",
+    "test": "node test-server.js && node tools/test-license.js"
+  },
+  "version": "1.0.0"
+}

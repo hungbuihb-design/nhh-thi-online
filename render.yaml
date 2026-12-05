@@ -21,3 +21,5 @@ services:
         sync: false
       - key: TEACHER_SECRET
         sync: false
+      - key: LICENSE_SECRET
+        sync: false

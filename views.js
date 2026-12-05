@@ -115,6 +115,7 @@ function adminPage(sessions, detail) {
   let inner = `<h2>Danh sách ca thi</h2>
     <table><tr><th>Mã ca</th><th>Tên ca</th><th>Trạng thái</th><th>Mã đề</th><th>Tạo lúc</th></tr>${rows || '<tr><td colspan="5">Chưa có ca thi nào.</td></tr>'}</table>
     <p>Phát hành ca mới: từ App Ngân hàng Hóa học (tab Thi online → “Phát hành lên mạng”) hoặc script <code>server/tools/publish.js</code>.</p>
+    <p><a href="/admin/cap-ma?secret=<redacted>">Cấp mã bản quyền cho khách</a> (khách gửi mã máy, thầy sinh mã NHH-… gửi lại).</p>
     <h2>Phát hành ca thi thử mẫu</h2>
     <p>Ca thi thử “Thi thử — Hóa 10 Bài 15 (2 mã)”: 2 mã đề × 3 câu, 15 phút, không mật khẩu ca. Bấm nút dưới đây để phát hành ngay, link ca thi sẽ hiện ra để thầy gửi cho học sinh.</p>
     <button id="btnPublishSample" type="button">Phát hành ca thi thử mẫu</button>
@@ -157,4 +158,35 @@ function adminPage(sessions, detail) {
   return page('Quản trị thi online', inner);
 }
 
-module.exports = { esc, publicExam, page, landingPage, examEntryPage, adminPage };
+// Trang cấp mã bản quyền cho khách (thầy mở bằng mã thầy).
+// opts: { configured (đã đặt LICENSE_SECRET chưa), machineCode, licenseKey, error }
+function licensePage(opts) {
+  const o = opts || {};
+  let inner = `<p><a href="/admin?secret=<redacted>">← Quay lại trang quản trị</a></p>
+    <p>Khách gửi <b>Mã máy</b> (dạng <code>XXXX-XXXX-XXXX-XXXX</code>, xem trong app của khách ở Cài đặt → Bản quyền). Thầy nhập mã máy vào ô dưới đây, bấm <b>Sinh mã bản quyền</b> rồi copy mã <code>NHH-…</code> gửi lại cho khách. Mã của máy nào chỉ mở được máy đó.</p>`;
+  if (!o.configured) {
+    inner += `<div class="note"><b>Chưa đặt LICENSE_SECRET trên máy chủ</b> — thầy thêm biến này trên Render rồi thử lại: Render Dashboard → service nhh-thi-online → Environment → Add Environment Variable, KEY = <code>LICENSE_SECRET</code>, VALUE = khóa thật trong file LICENSE-SECRET-THAY.txt → Save, rebuild, and deploy.</div>`;
+  }
+  inner += `<form method="POST" action="/admin/cap-ma">
+      <input type="hidden" name="secret" value="SECRET_RAW">
+      <label>Mã máy khách: <input name="machineCode" required style="width:320px;padding:8px" placeholder="XXXX-XXXX-XXXX-XXXX" value="${esc(o.machineCode || '')}"></label><br><br>
+      <button type="submit">Sinh mã bản quyền</button></form>`;
+  if (o.error) inner += `<p><b>Lỗi:</b> ${esc(o.error)}</p>`;
+  if (o.licenseKey) {
+    inner += `<h2>Mã bản quyền cho máy ${esc(o.machineCode || '')}</h2>
+      <p style="font-size:22px"><code id="licKey">${esc(o.licenseKey)}</code></p>
+      <button id="btnCopy" type="button">Sao chép mã</button>
+      <p id="copyMsg"></p>
+      <script>
+      document.getElementById("btnCopy").addEventListener("click", async () => {
+        const t = document.getElementById("licKey").textContent;
+        const m = document.getElementById("copyMsg");
+        try { await navigator.clipboard.writeText(t); m.textContent = "Đã sao chép."; }
+        catch (e) { m.textContent = "Không sao chép tự động được — bôi đen mã rồi copy tay."; }
+      });
+      </script>`;
+  }
+  return page('Cấp mã bản quyền', inner);
+}
+
+module.exports = { esc, publicExam, page, landingPage, examEntryPage, adminPage, licensePage };

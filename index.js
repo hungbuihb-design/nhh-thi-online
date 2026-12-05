@@ -109,6 +109,28 @@ function adminSecret(req, url) {
   return req.headers['x-teacher-secret'] || url.searchParams.get('secret') || '';
 }
 
+// ---- Cấp mã bản quyền cho khách (dùng chung thuật toán với app: HMAC-SHA256
+// (khóa LICENSE_SECRET, mã máy), lấy 20 ký tự hex đầu, nhóm thành NHH-…).
+// Khóa đọc từ biến môi trường LICENSE_SECRET lúc gọi (không hardcode — repo
+// server là PUBLIC). Chưa đặt biến thì trang cấp mã báo rõ, không crash.
+function getLicenseSecret() {
+  return process.env.LICENSE_SECRET || '';
+}
+function makeLicenseKey(machineCode, secret) {
+  const h = crypto.createHmac('sha256', secret).update(machineCode, 'utf8').digest('hex').toUpperCase();
+  const k = h.slice(0, 20);
+  return `NHH-${k.slice(0, 4)}-${k.slice(4, 8)}-${k.slice(8, 12)}-${k.slice(12, 16)}-${k.slice(16, 20)}`;
+}
+// Chuẩn hóa mã máy khách nhập: bỏ khoảng trắng, viết hoa, chấp nhận cả dạng
+// không có gạch nối. Trả về dạng XXXX-XXXX-XXXX-XXXX, hoặc null nếu sai định dạng.
+// (Mã máy thật là 16 ký tự hex, nhưng vẫn chấp nhận chữ/số nói chung cho khớp
+// với app — app không giới hạn định dạng khi kích hoạt, chỉ tính HMAC.)
+function validateMachineCode(raw) {
+  const clean = String(raw || '').trim().toUpperCase().replace(/[\s-]/g, '');
+  if (!/^[0-9A-Z]{16}$/.test(clean)) return null;
+  return `${clean.slice(0, 4)}-${clean.slice(4, 8)}-${clean.slice(8, 12)}-${clean.slice(12, 16)}`;
+}
+
 // Kiểm tra mật khẩu ca thi (lưu dạng sha256 trong DB).
 function sessionPasswordOk(session, password) {
   if (!session.passwordHash) return true;
@@ -272,6 +294,36 @@ async function handle(req, res) {
     return send(res, 200, html);
   }
 
+  // ---- Thầy: cấp mã bản quyền cho khách ----
+  // GET /admin/cap-ma: form nhập mã máy. POST: sinh mã NHH-… và hiện để copy.
+  // Cả 2 đều cần mã thầy; khóa bản quyền đọc từ biến LICENSE_SECRET.
+  function renderLicensePage(res, req, url, opts) {
+    const secret = adminSecret(req, url);
+    const html = views.licensePage(opts)
+      .replaceAll('SECRET_URL', encodeURIComponent(secret))
+      .replaceAll('SECRET_RAW', views.esc(secret));
+    return send(res, 200, html);
+  }
+  if (req.method === 'GET' && url.pathname === '/admin/cap-ma') {
+    if (!teacherOk(adminSecret(req, url))) return send(res, 401, views.page('Cần mã thầy', '<p>Mở trang quản trị bằng link có mã thầy, vd <code>/admin?secret=<redacted></code> — mã thầy là TEACHER_SECRET đã đặt trên máy chủ.</p>'));
+    return renderLicensePage(res, req, url, { configured: !!getLicenseSecret() });
+  }
+  if (req.method === 'POST' && url.pathname === '/admin/cap-ma') {
+    try {
+      const data = await readJsonBody(req);
+      const secret = data.secret || adminSecret(req, url);
+      if (!teacherOk(secret)) return sendJson(res, 401, { ok: false, error: 'Mã thầy không đúng.' });
+      const configured = !!getLicenseSecret();
+      const machineCode = validateMachineCode(data.machineCode);
+      if (!configured) return renderLicensePage(res, req, url, { configured: false, machineCode: String(data.machineCode || ''), error: 'Chưa đặt LICENSE_SECRET trên máy chủ — thầy thêm biến này trên Render rồi thử lại.' });
+      if (!machineCode) return renderLicensePage(res, req, url, { configured: true, machineCode: String(data.machineCode || ''), error: 'Mã máy không đúng định dạng. Mã máy có dạng XXXX-XXXX-XXXX-XXXX (16 ký tự chữ/số), xem trong app của khách ở Cài đặt → Bản quyền.' });
+      const licenseKey = makeLicenseKey(machineCode, getLicenseSecret());
+      return renderLicensePage(res, req, url, { configured: true, machineCode, licenseKey });
+    } catch (e) {
+      return sendJson(res, 400, { ok: false, error: e.message });
+    }
+  }
+
   // ---- Thầy: phát hành ca thi ----
   if (req.method === 'POST' && url.pathname === '/api/admin/publish') {
     if (!teacherOk(adminSecret(req, url))) return sendJson(res, 401, { ok: false, error: 'Mã thầy không đúng.' });
@@ -376,6 +428,9 @@ async function main() {
   if (!TEACHER_SECRET) {
     console.error('[CẢNH BÁO] Chưa đặt TEACHER_SECRET — mọi API quản trị sẽ từ chối. Đặt biến môi trường TEACHER_SECRET rồi chạy lại.');
   }
+  if (!getLicenseSecret()) {
+    console.error('[CẢNH BÁO] Chưa đặt LICENSE_SECRET — trang Cấp mã bản quyền (/admin/cap-ma) sẽ báo chưa đặt. Thêm biến LICENSE_SECRET trên Render (khóa thật trong file LICENSE-SECRET-THAY.txt) rồi deploy lại.');
+  }
   if (!DATABASE_URL) {
     console.error('[CẢNH BÁO] Chưa đặt DATABASE_URL — máy chủ chạy bằng bộ nhớ, tắt máy là mất dữ liệu. Chỉ dùng để thử local.');
   }
@@ -386,4 +441,4 @@ async function main() {
 
 if (require.main === module) main();
 
-module.exports = { handle, store, startServer, sessionStatus, timeGate };
+module.exports = { handle, store, startServer, sessionStatus, timeGate, makeLicenseKey, validateMachineCode, getLicenseSecret };
