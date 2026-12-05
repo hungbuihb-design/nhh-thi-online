@@ -44,6 +44,7 @@ Thầy (header `X-Teacher-Secret: ...` hoặc `?secret=...`):
 - `GET /admin?secret=...` — trang quản trị (danh sách ca, bài nộp, chấm tay, đóng ca).
 - `GET /admin/cap-ma?secret=...` — trang Cấp mã bản quyền: nhập mã máy khách → sinh mã `NHH-…` để gửi lại cho khách. Cần biến môi trường `LICENSE_SECRET` (khóa thật trong file `LICENSE-SECRET-THAY.txt` ở `app-windows/`); chưa đặt thì trang báo rõ bằng tiếng Việt.
 - `GET /api/admin/sessions` · `GET /api/admin/sessions/:id/submissions`
+- `GET /api/admin/all-submissions` — TẤT CẢ bài nộp của mọi ca, để app nhập điểm về sổ điểm (mỗi bài chỉ gồm ca thi, tên, SBD, mã đề, điểm cuối, thời gian nộp; không trả đáp án chi tiết / lời giải).
 - `GET /api/admin/phan-tich?ca=...&attemptPolicy=...` — phân tích theo câu/chủ đề/học sinh.
 - `GET /api/admin/xuat-csv?ca=...` — tải CSV bài nộp (mở bằng Excel).
 - `POST /api/admin/cham-tay` `{submissionId, diem}` — chấm tay tự luận.

@@ -224,6 +224,28 @@ async function httpFlowTests() {
       assert.ok(text.includes('Ho ten'));
     });
 
+    await checkAsync('http: all-submissions không có mã thầy -> 401', async () => {
+      const r = await json('/api/admin/all-submissions');
+      assert.strictEqual(r.status, 401);
+    });
+
+    await checkAsync('http: all-submissions trả đủ bài mọi ca, đúng điểm cuối, không lộ đáp án', async () => {
+      const r = await json(`/api/admin/all-submissions?secret=${SECRET}`);
+      assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+      assert.strictEqual(r.body.ok, true);
+      assert.ok(Array.isArray(r.body.sessions) && r.body.sessions.some((s) => s.id === ca1));
+      const subs = r.body.submissions;
+      assert.strictEqual(subs.length, 2, JSON.stringify(subs));
+      const an = subs.find((s) => s.hoTen === 'Nguyễn Văn An');
+      const binh = subs.find((s) => s.hoTen === 'Trần Thị Bình');
+      assert.ok(an && an.diem === 10 && an.sessionId === ca1 && an.tenCa === 'Thi thử 1' && an.maDe);
+      assert.ok(binh && typeof binh.diem === 'number' && binh.diem < 10 && binh.diem >= 0, 'điểm Bình phải là số 0..10, nhận được ' + JSON.stringify(binh));
+      assert.ok(subs.every((s) => s.thoiGianNop), 'thiếu thoiGianNop');
+      const raw = JSON.stringify(r.body);
+      assert.ok(!raw.includes('traLoi'), 'lộ traLoi trong all-submissions!');
+      assert.ok(!raw.includes('dapAn'), 'lộ dapAn trong all-submissions!');
+    });
+
     await checkAsync('http: giới hạn lượt gọi — 31 lượt cùng IP -> 429', async () => {
       let last = 200;
       for (let i = 0; i < 31; i++) {

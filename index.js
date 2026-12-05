@@ -361,6 +361,32 @@ async function handle(req, res) {
     if (!session) return sendJson(res, 404, { ok: false, error: 'Không tìm thấy ca thi.' });
     return sendJson(res, 200, { ok: true, submissions: await store.listSubmissions(session.id) });
   }
+  // ---- Thầy: TẤT CẢ bài nộp của mọi ca (để app nhập điểm về sổ điểm) ----
+  // GET /api/admin/all-submissions — cần mã thầy (header X-Teacher-Secret
+  // hoặc ?secret=...). Trả JSON gọn, mỗi bài chỉ gồm: ca thi, tên, SBD,
+  // mã đề, điểm cuối (đã gồm tự luận chấm tay; null nếu còn chờ chấm tay),
+  // thời gian nộp. KHÔNG trả đáp án chi tiết / lời giải.
+  if (req.method === 'GET' && url.pathname === '/api/admin/all-submissions') {
+    if (!teacherOk(adminSecret(req, url))) return sendJson(res, 401, { ok: false, error: 'Mã thầy không đúng.' });
+    const sessions = await store.listSessions();
+    const submissions = [];
+    for (const s of sessions) {
+      const list = await store.listSubmissions(s.id);
+      for (const sub of list) {
+        submissions.push({
+          sessionId: s.id, tenCa: s.tenCa, id: sub.id, hoTen: sub.hoTen, sbd: sub.sbd,
+          maDe: sub.maDe, diem: diemCuoiCung(sub),
+          choChamTay: sub.ketQua ? (sub.ketQua.soCauChoChamTay || 0) : 0,
+          thoiGianNop: sub.thoiGianNop,
+        });
+      }
+    }
+    return sendJson(res, 200, {
+      ok: true,
+      sessions: sessions.map((s) => ({ id: s.id, tenCa: s.tenCa, createdAt: s.createdAt, locked: s.locked })),
+      submissions,
+    });
+  }
   if (req.method === 'GET' && url.pathname === '/api/admin/phan-tich') {
     if (!teacherOk(adminSecret(req, url))) return sendJson(res, 401, { ok: false, error: 'Mã thầy không đúng.' });
     const session = await store.getSession(url.searchParams.get('ca') || '');
