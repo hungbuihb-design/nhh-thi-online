@@ -9,6 +9,13 @@ function esc(s) {
 }
 
 // Câu hỏi gửi cho học sinh: chỉ đề bài + phương án, KHÔNG đáp án, KHÔNG lời giải.
+// Kèm ảnh minh họa bank v5 (D8): chỉ ảnh ở vị trí học sinh được thấy
+// (noiDung / luaChon:A-D) cùng data URL base64 đã nhúng lúc phát hành
+// (tools/publish.js); ảnh ở dapAn/loiGiai không gửi xuống. Entry thiếu
+// data -> trang làm bài vẫn hiện [HÌNH] + ghi chú "chưa có hình".
+// Công thức [CT] bank v5 (Phase 3d): gửi kèm ct ở cùng 2 vị trí, cùng quy
+// tắc data URL; entry thiếu data -> trang làm bài vẫn hiện [CTIMG:n] +
+// ghi chú "chưa có công thức".
 function publicExam(exam) {
   return {
     maDe: String(exam.maDe),
@@ -18,11 +25,24 @@ function publicExam(exam) {
       id: q.id, loai: q.loai, mucDo: q.mucDo || null,
       noiDung: q.noiDung, luaChon: q.luaChon || null,
       bai: q.bai || '', chuong: q.chuong || '',
+      hinh: (Array.isArray(q.hinh) ? q.hinh : [])
+        .filter((e) => e && (e.viTri === 'noiDung' || /^luaChon:[A-D]$/.test(String(e.viTri || ''))))
+        .map((e) => ({
+          file: e.file, viTri: e.viTri, thuTu: e.thuTu, nhom: e.nhom,
+          data: typeof e.data === 'string' ? e.data : null,
+        })),
+      ct: (Array.isArray(q.ct) ? q.ct : [])
+        .filter((e) => e && (e.viTri === 'noiDung' || /^luaChon:[A-D]$/.test(String(e.viTri || ''))))
+        .map((e) => ({
+          file: e.file, viTri: e.viTri, thuTu: e.thuTu, nhom: e.nhom,
+          moTa: e.moTa || '', inline: !!e.inline,
+          data: typeof e.data === 'string' ? e.data : null,
+        })),
     })),
   };
 }
 
-const CSS = 'body{font-family:system-ui,sans-serif;max-width:720px;margin:24px auto;padding:0 16px;line-height:1.6}h1{font-size:20px}h2{font-size:17px}.q{border:1px solid #ccc;border-radius:8px;padding:12px;margin:12px 0}button{padding:10px 18px;font-size:16px}input,select,textarea{font-size:15px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:6px;text-align:left;font-size:14px}.note{background:#fff8e1;border:1px solid #f0c040;border-radius:8px;padding:10px}';
+const CSS = 'body{font-family:system-ui,sans-serif;max-width:720px;margin:24px auto;padding:0 16px;line-height:1.6}h1{font-size:20px}h2{font-size:17px}.q{border:1px solid #ccc;border-radius:8px;padding:12px;margin:12px 0}button{padding:10px 18px;font-size:16px}input,select,textarea{font-size:15px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:6px;text-align:left;font-size:14px}.note{background:#fff8e1;border:1px solid #f0c040;border-radius:8px;padding:10px}.q img{max-width:100%;height:auto;display:block;margin:6px 0}';
 
 function page(title, inner) {
   return `<!DOCTYPE html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${CSS}</style></head><body><h1>${esc(title)}</h1>${inner}</body></html>`;
@@ -70,13 +90,65 @@ function examEntryPage(session, host) {
        renderExam();
      });
      function escH(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+     // Ảnh bank v5: ảnh của marker [HÌNH] / [HÌNH: mô tả] thứ k (nhom == k),
+     // xếp theo thuTu. Mô tả (nếu có) làm alt text + caption; ảnh nền trắng
+     // để PNG đen-trên-nền-trong-suốt đọc được (Phụ lục M §M.3).
+     function hinhImgs(q, k, alt) {
+       const list = (q.hinh || []).filter((e) => e && e.nhom === k && typeof e.data === 'string' && e.data.indexOf('data:image/') === 0).sort((a, b) => (a.thuTu || 0) - (b.thuTu || 0));
+       if (!list.length) return null;
+       return list.map((e) => '<img src="' + e.data + '" alt="' + (alt || 'Hình minh họa') + '" style="max-width:100%;height:auto;display:block;margin:6px 0;background:#fff;padding:4px">').join('');
+     }
+     // Thay marker [HÌNH] / [HÌNH: mô tả] trong text (đã escape) bằng ảnh;
+     // st = { k: 0 } đếm marker chung cho cả câu (noiDung trước, rồi luaChon
+     // A→D). Marker không có ảnh -> giữ nguyên text marker gốc +
+     // "(chưa có hình)". Mô tả đã qua escape nên dùng trực tiếp làm caption;
+     // alt thì bỏ thẻ + giải thực thể rồi escape lại cho thuộc tính.
+     function renderHinh(text, q, st) {
+       return escH(text).replace(/\\[HÌNH(?::([^\\]]*))?\\]/g, (m, desc) => {
+         st.k++;
+         const d = (desc || '').trim();
+         const alt = d ? d.replace(/<[^>]*>/g, '').replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;') : 'Hình minh họa';
+         const imgs = hinhImgs(q, st.k, alt);
+         if (imgs == null) return m + ' <small>(chưa có hình)</small>';
+         return d ? imgs + '<div style="font-size:12px;color:#666;font-style:italic;text-align:center">' + d + '</div>' : imgs;
+       });
+     }
+     // Công thức [CT] bank v5 (Phase 3d): ảnh PNG của marker [CTIMG:n]
+     // (khớp entry theo cặp (viTri, nhom), xếp theo thuTu; entry thiếu data
+     // thì giữ nguyên marker + "(chưa có công thức)"). moTa (bank v5 luôn
+     // rỗng) làm alt text + caption nếu có. Ảnh inline cao 1.4em chèn dòng,
+     // ảnh display 1 khối riêng căn giữa, nền trắng (PNG trong suốt).
+     // Marker [CT] trần còn sót (OLE gốc rỗng) thì giữ nguyên text +
+     // "(chưa có công thức)". NHẬN TEXT ĐÃ ESCAPE (gọi sau renderHinh) —
+     // không escape lại để không làm hỏng thẻ <img> của renderHinh.
+     function ctImgs(q, viTri, nhom) {
+       const list = (q.ct || []).filter((e) => e && e.viTri === viTri && Number(e.nhom) === nhom && typeof e.data === 'string' && e.data.indexOf('data:image/') === 0).sort((a, b) => (a.thuTu || 0) - (b.thuTu || 0));
+       if (!list.length) return null;
+       const d = String(list[0].moTa || '').trim();
+       const alt = d ? escH(d.replace(/<[^>]*>/g, '')) : 'Công thức';
+       const hasDisplay = list.some((e) => !e.inline);
+       const imgs = list.map((e) => e.inline
+         ? '<img src="' + e.data + '" alt="' + alt + '" style="height:1.4em;width:auto;vertical-align:middle;background:#fff">'
+         : '<img src="' + e.data + '" alt="' + alt + '" style="max-width:100%;height:auto;display:block;margin:6px auto;background:#fff;padding:4px">').join('');
+       return (d && hasDisplay) ? imgs + '<div style="font-size:12px;color:#666;font-style:italic;text-align:center">' + escH(d) + '</div>' : imgs;
+     }
+     function renderCt(escapedText, q, viTri) {
+       let out = String(escapedText == null ? '' : escapedText).replace(/\\[CTIMG:(\\d+)\\]/g, (m, n) => {
+         const imgs = ctImgs(q, viTri, Number(n));
+         if (imgs == null) return m + ' <small>(chưa có công thức)</small>';
+         return imgs;
+       });
+       out = out.replace(/\\[CT\\]/g, '[CT] <small>(chưa có công thức)</small>');
+       return out;
+     }
      function renderExam() {
        const loaiTen = { multiple_choice: 'Trắc nghiệm', true_false: 'Đúng — Sai', short_answer: 'Trả lời ngắn', essay: 'Tự luận' };
        const qs = EXAM.cauHoi.map((q, idx) => {
+         const st = { k: 0 };
          let input = '';
          if (q.loai === 'multiple_choice') {
-           input = Object.entries(q.luaChon || {}).map(([k, v]) =>
-             '<label><input type="radio" name="' + escH(q.id) + '" value="' + escH(k) + '"> ' + escH(k) + '. ' + escH(v) + '</label><br>').join('');
+           input = Object.keys(q.luaChon || {}).sort().map((k) =>
+             '<label><input type="radio" name="' + escH(q.id) + '" value="' + escH(k) + '"> ' + escH(k) + '. ' + renderCt(renderHinh(q.luaChon[k], q, st), q, 'luaChon:' + k) + '</label><br>').join('');
          } else if (q.loai === 'true_false') {
            input = ['a','b','c','d'].map((y) =>
              '<label>Ý ' + y + ': <select name="' + escH(q.id) + '_' + y + '"><option value="">— chọn —</option><option value="Đúng">Đúng</option><option value="Sai">Sai</option></select></label><br>').join('');
@@ -85,7 +157,7 @@ function examEntryPage(session, host) {
          } else if (q.loai === 'essay') {
            input = '<textarea name="' + escH(q.id) + '" rows="4" style="width:100%" placeholder="Trình bày bài làm (thầy chấm tay sau)"></textarea>';
          }
-         return '<div class="q"><b>Câu ' + (idx + 1) + ' (' + (loaiTen[q.loai] || q.loai) + ')</b><p>' + escH(q.noiDung) + '</p>' + input + '</div>';
+         return '<div class="q"><b>Câu ' + (idx + 1) + ' (' + (loaiTen[q.loai] || q.loai) + ')</b><p>' + renderCt(renderHinh(q.noiDung, q, st), q, 'noiDung') + '</p>' + input + '</div>';
        }).join('');
        document.getElementById('de').innerHTML =
          '<h2>' + EXAM.tenDe + '</h2><p>Mã đề: <b>' + EXAM.maDe + '</b>' + (EXAM.thoiGianPhut ? ' · Thời gian: ' + EXAM.thoiGianPhut + ' phút' : '') + ' · ' + EXAM.cauHoi.length + ' câu</p>' +

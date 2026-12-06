@@ -33,6 +33,11 @@ const views = require('./views');
 const PORT = Number(process.env.PORT || 3000);
 const TEACHER_SECRET = process.env.TEACHER_SECRET || '';
 const DATABASE_URL = process.env.DATABASE_URL || '';
+// Giới hạn body cho endpoint phát hành: 25 MB (mặc định các API khác vẫn
+// 2 MB). Ca thi kèm ảnh base64 bank v5 (THIET-KE.md D8, mỗi đề vài ảnh,
+// ~50–200 KB/ảnh) nên body publish có thể vượt 2 MB; chỉ nới riêng
+// endpoint này, không nới toàn bộ máy chủ.
+const PUBLISH_MAX_BYTES = 25 * 1024 * 1024;
 
 const store = createStore(DATABASE_URL || null);
 
@@ -60,15 +65,15 @@ function readBody(req, maxBytes = 2 * 1024 * 1024) {
     let body = '';
     req.on('data', (c) => {
       body += c;
-      if (body.length > maxBytes) { req.destroy(); reject(new Error('Dữ liệu gửi lên quá lớn (tối đa 2 MB).')); }
+      if (body.length > maxBytes) { req.destroy(); reject(new Error(`Dữ liệu gửi lên quá lớn (tối đa ${Math.round(maxBytes / 1024 / 1024)} MB).`)); }
     });
     req.on('end', () => resolve(body));
     req.on('error', reject);
   });
 }
 
-async function readJsonBody(req) {
-  const raw = await readBody(req);
+async function readJsonBody(req, maxBytes) {
+  const raw = await readBody(req, maxBytes);
   if (!raw.trim()) return {};
   const ct = String(req.headers['content-type'] || '');
   if (ct.includes('application/x-www-form-urlencoded')) {
@@ -325,10 +330,12 @@ async function handle(req, res) {
   }
 
   // ---- Thầy: phát hành ca thi ----
+  // Body cho phép tới 25 MB (PUBLISH_MAX_BYTES) vì ca thi có thể kèm ảnh
+  // base64 bank v5 (xem readBody/readJsonBody). Các API khác vẫn giữ 2 MB.
   if (req.method === 'POST' && url.pathname === '/api/admin/publish') {
     if (!teacherOk(adminSecret(req, url))) return sendJson(res, 401, { ok: false, error: 'Mã thầy không đúng.' });
     try {
-      const data = await readJsonBody(req);
+      const data = await readJsonBody(req, PUBLISH_MAX_BYTES);
       validateExams(data.exams);
       const session = await store.createSession({
         tenCa: String(data.tenCa || 'Ca thi online'),
@@ -467,4 +474,4 @@ async function main() {
 
 if (require.main === module) main();
 
-module.exports = { handle, store, startServer, sessionStatus, timeGate, makeLicenseKey, validateMachineCode, getLicenseSecret };
+module.exports = { handle, store, startServer, sessionStatus, timeGate, makeLicenseKey, validateMachineCode, getLicenseSecret, PUBLISH_MAX_BYTES };
